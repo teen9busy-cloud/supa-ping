@@ -12,13 +12,15 @@ const targets = [
     name: '시모니 1.0 (Simony)',
     url: process.env.SIMONY_URL,
     key: process.env.SIMONY_KEY,
+    healthUrl: process.env.SIMONY_HEALTH_URL,
     tables: ['regions', 'forms', 'survey_questions']
   },
   {
-    name: '경남 학생정신건강전담센터 (Student Center)',
-    url: process.env.STUDENT_URL,
-    key: process.env.STUDENT_KEY,
-    tables: ['smhc_clients', 'smhc_psych_tests']
+    name: '심케어 (Simcare)',
+    url: process.env.SIMCARE_URL,
+    key: process.env.SIMCARE_KEY,
+    healthUrl: process.env.SIMCARE_HEALTH_URL,
+    tables: ['tenants', 'regions', 'forms']
   }
 ];
 
@@ -33,6 +35,38 @@ if (process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY) {
       tables: ['clients']
     });
   }
+}
+
+async function withRetry(fn, retries = 2, delayMs = 2000) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function checkWorkerHealth(healthUrl) {
+  return withRetry(async () => {
+    const res = await fetch(healthUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const body = await res.json().catch(() => null);
+    if (!body || body.ok !== true) {
+      throw new Error(`unhealthy response (ok=${body ? body.ok : 'invalid'})`);
+    }
+    return body;
+  });
 }
 
 async function pingProject(target) {
@@ -55,15 +89,21 @@ async function pingProject(target) {
 
     const supabase = createClient(target.url, target.key, clientOptions);
 
-    let overallSuccess = false;
+    let restSuccess = false;
     let details = [];
 
     for (const table of target.tables) {
       try {
-        const { data, error, status, statusText } = await supabase
-          .from(table)
-          .select('id')
-          .limit(1);
+        const { data, error, status } = await withRetry(async () => {
+          const r = await supabase
+            .from(table)
+            .select('id')
+            .limit(1);
+          if (r.error && (!r.status || r.status >= 500)) {
+            throw new Error(r.error.message || `status ${r.status}`);
+          }
+          return r;
+        });
 
         if (error) {
           console.warn(`  - [테이블 ${table}] 응답 에러 (status: ${status}): ${error.message}`);
@@ -72,7 +112,7 @@ async function pingProject(target) {
           const rowCount = data ? data.length : 0;
           console.log(`  - [테이블 ${table}] 조회 성공! 반환 행 수: ${rowCount}`);
           details.push(`${table}: OK (${rowCount} rows)`);
-          overallSuccess = true;
+          restSuccess = true;
         }
       } catch (tableErr) {
         console.warn(`  - [테이블 ${table}] 예외 발생: ${tableErr.message}`);
@@ -80,11 +120,26 @@ async function pingProject(target) {
       }
     }
 
+    let healthSuccess = true;
+    if (target.healthUrl) {
+      try {
+        const health = await checkWorkerHealth(target.healthUrl);
+        console.log(`  - [Worker /api/health] 점검 성공! (service: ${health.service || 'worker'}, ok: ${health.ok})`);
+        details.push(`worker-health: OK`);
+      } catch (healthErr) {
+        console.warn(`  - [Worker /api/health] 점검 실패: ${healthErr.message}`);
+        details.push(`worker-health: error (${healthErr.message})`);
+        healthSuccess = false;
+      }
+    }
+
+    const overallSuccess = restSuccess && healthSuccess;
+
     if (overallSuccess) {
       console.log(`✅ [${target.name}] 핑 성공! 활성 상태 유지 완료.`);
       return { name: target.name, success: true, details: details.join(', ') };
     } else {
-      console.error(`❌ [${target.name}] 모든 대상 테이블 조회 실패.`);
+      console.error(`❌ [${target.name}] 핑 점검 실패.`);
       return { name: target.name, success: false, details: details.join(', ') };
     }
   } catch (err) {

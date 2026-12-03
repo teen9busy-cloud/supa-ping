@@ -34,13 +34,16 @@ jobs:
         env:
           SIMONY_URL: ${{ secrets.SIMONY_URL }}
           SIMONY_KEY: ${{ secrets.SIMONY_KEY }}
-          STUDENT_URL: ${{ secrets.STUDENT_URL }}
-          STUDENT_KEY: ${{ secrets.STUDENT_KEY }}
+          SIMONY_HEALTH_URL: ${{ secrets.SIMONY_HEALTH_URL }}
+          SIMCARE_URL: ${{ secrets.SIMCARE_URL }}
+          SIMCARE_KEY: ${{ secrets.SIMCARE_KEY }}
+          SIMCARE_HEALTH_URL: ${{ secrets.SIMCARE_HEALTH_URL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: node ping.js
 
       - name: Record Status & Keep Actions Active
+        if: always()
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action Keep-Alive"
